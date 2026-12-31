@@ -32,7 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--entrada", type=Path, required=True, help="pasta com os arquivos .csv/.xlsx")
     parser.add_argument("--saida", type=Path, default=Path("saida"), help="pasta de saída (padrão: ./saida)")
     parser.add_argument("--mes", help="considera só um mês, no formato AAAA-MM")
-    parser.add_argument("--top", type=int, default=10, help="quantidade de produtos no ranking (padrão: 10)")
+    parser.add_argument(
+        "--top", type=_positive_int, default=10, help="quantidade de produtos no ranking (padrão: 10)"
+    )
     parser.add_argument(
         "--enviar-email",
         action="store_true",
@@ -40,6 +42,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="mostra mensagens de depuração")
     return parser
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("precisa ser 1 ou mais")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,10 +78,14 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = summarize(sales, top_products=args.top)
     suffix = args.mes or date.today().isoformat()
-    excel_path = write_excel_report(summary, sales, args.saida / f"relatorio_vendas_{suffix}.xlsx")
     html_body = build_html_summary(summary)
-    html_path = args.saida / f"relatorio_vendas_{suffix}.html"
-    html_path.write_text(html_body, encoding="utf-8")
+    try:
+        excel_path = write_excel_report(summary, sales, args.saida / f"relatorio_vendas_{suffix}.xlsx")
+        html_path = args.saida / f"relatorio_vendas_{suffix}.html"
+        html_path.write_text(html_body, encoding="utf-8")
+    except OSError as error:
+        logger.error("Não foi possível salvar o relatório (ele está aberto no Excel?): %s", error)
+        return 1
 
     logger.info(
         "Faturamento: %s em %d vendas. Relatório salvo em %s",

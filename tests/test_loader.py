@@ -79,3 +79,62 @@ def test_parse_dates_never_swaps_day_and_month():
     assert parsed.iloc[1] == pd.Timestamp("2026-08-04")
     assert parsed.iloc[2] == pd.Timestamp("2026-08-04")
     assert parsed.iloc[3:].isna().all()
+
+
+HEADER = "Data;Vendedor;Produto;Região;Quantidade;Valor Unitário\n"
+
+
+def test_reads_csv_saved_by_brazilian_excel_in_cp1252(tmp_path):
+    (tmp_path / "vendas.csv").write_bytes((HEADER + "15/09/2026;José;Mesa;Sul;1;10,00\n").encode("cp1252"))
+
+    sales = load_sales(tmp_path).sales
+
+    assert sales.iloc[0]["vendedor"] == "José"
+
+
+def test_dot_is_thousands_separator_only_in_files_with_brazilian_numbers(tmp_path):
+    (tmp_path / "br.csv").write_text(
+        HEADER + "01/09/2026;Ana;Mesa;Sul;1.000;1.500,00\n02/09/2026;Ana;Sofá;Sul;1;R$ 2.500\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "intl.csv").write_text(
+        HEADER.replace(";", ",") + "2026-09-03,Ana,Parafuso,Sul,1,1.125\n", encoding="utf-8"
+    )
+
+    sales = load_sales(tmp_path).sales
+
+    assert sales["quantidade"].tolist() == [1000, 1, 1]
+    assert sales["valor_unitario"].tolist() == pytest.approx([1500, 2500, 1.125])
+
+
+def test_fractional_quantity_is_not_truncated(tmp_path):
+    (tmp_path / "vendas.csv").write_text(
+        HEADER + "15/09/2026;Ana;Queijo;Sul;2,5;10,00\n16/09/2026;Ana;Queijo;Sul;0,5;10,00\n",
+        encoding="utf-8",
+    )
+
+    assert load_sales(tmp_path).sales["faturamento"].tolist() == pytest.approx([25, 5])
+
+
+def test_parse_dates_accepts_brazilian_date_with_time():
+    parsed = parse_dates(pd.Series(["15/09/2026 14:30", "15/09/2026 14:30:10"]))
+
+    assert parsed.dt.date.astype(str).tolist() == ["2026-09-15", "2026-09-15"]
+
+
+def test_numeric_excel_cells_keep_decimal_dot_even_with_brazilian_text_prices(tmp_path):
+    pd.DataFrame(
+        {
+            "Data": ["2026-10-01", "2026-10-02"],
+            "Vendedor": ["Ana", "Ana"],
+            "Produto": ["Queijo", "Cabo"],
+            "Região": ["Sul", "Sul"],
+            "Quantidade": [1.125, 2],
+            "Valor Unitário": ["R$ 10,50", 12.375],
+        }
+    ).to_excel(tmp_path / "vendas.xlsx", index=False)
+
+    sales = load_sales(tmp_path).sales
+
+    assert sales["quantidade"].tolist() == pytest.approx([1.125, 2])
+    assert sales["valor_unitario"].tolist() == pytest.approx([10.5, 12.375])

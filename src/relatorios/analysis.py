@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 
@@ -35,7 +36,7 @@ def summarize(sales: pd.DataFrame, top_products: int = 10) -> SalesSummary:
         period_end=sales["data"].max().date(),
         total_revenue=total_revenue,
         total_sales=total_sales,
-        total_items=int(sales["quantidade"].sum()),
+        total_items=int(round(sales["quantidade"].sum())),
         average_ticket=total_revenue / total_sales,
         by_month=_by_month(sales),
         by_seller=_ranking(sales, "vendedor", "Vendedor", total_revenue),
@@ -46,6 +47,9 @@ def summarize(sales: pd.DataFrame, top_products: int = 10) -> SalesSummary:
 
 def filter_month(sales: pd.DataFrame, month: str) -> pd.DataFrame:
     """Mantém só as vendas do mês informado no formato ``AAAA-MM``."""
+    # pd.Period aceitaria "2026" (viraria janeiro) e "09/2026" (viraria uma pasta no nome do arquivo).
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ValueError(f"Mês fora do formato AAAA-MM: {month}")
     period = pd.Period(month, freq="M")
     return sales[sales["data"].dt.to_period("M") == period].reset_index(drop=True)
 

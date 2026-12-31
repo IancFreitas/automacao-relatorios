@@ -60,7 +60,8 @@ def load_env_file(path: Path, env: dict[str, str] | None = None) -> None:
     target = os.environ if env is None else env
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # utf-8-sig: o Bloco de Notas pode gravar um BOM, que estragaria o nome da primeira variável.
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
