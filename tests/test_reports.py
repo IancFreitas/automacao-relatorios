@@ -104,9 +104,29 @@ def test_cli_generates_excel_and_html(sales_dir, tmp_path):
     assert (output / "relatorio_vendas_2026-10.html").is_file()
 
 
-@pytest.mark.parametrize("month", ["2026-13", "outubro", "2020-01"])
+@pytest.mark.parametrize("month", ["2026-13", "outubro", "2020-01", "2026", "10/2026"])
 def test_cli_rejects_invalid_or_empty_month(sales_dir, tmp_path, month):
     assert main(["--entrada", str(sales_dir), "--saida", str(tmp_path), "--mes", month]) == 1
+
+
+def test_cli_rejects_top_below_one(sales_dir, tmp_path):
+    with pytest.raises(SystemExit):
+        main(["--entrada", str(sales_dir), "--saida", str(tmp_path), "--top", "0"])
+
+
+def test_cli_reports_locked_output_file(sales_dir, tmp_path):
+    with patch("relatorios.cli.write_excel_report", side_effect=PermissionError(13, "em uso")):
+        assert main(["--entrada", str(sales_dir), "--saida", str(tmp_path)]) == 1
+
+
+def test_load_env_file_ignores_bom_from_notepad(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SMTP_HOST=smtp.exemplo.com\n", encoding="utf-8-sig")
+    env = {}
+
+    load_env_file(env_file, env)
+
+    assert env == {"SMTP_HOST": "smtp.exemplo.com"}
 
 
 def test_cli_fails_without_smtp_configuration(sales_dir, tmp_path, monkeypatch):

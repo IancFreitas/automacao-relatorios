@@ -11,6 +11,7 @@ import pandas as pd
 
 REQUIRED_COLUMNS = ["data", "vendedor", "produto", "regiao", "quantidade", "valor_unitario"]
 TEXT_COLUMNS = ["vendedor", "produto", "regiao"]
+NUMBER_COLUMNS = ["quantidade", "valor_unitario"]
 SUPPORTED_SUFFIXES = {".csv", ".xlsx", ".xls"}
 
 logger = logging.getLogger(__name__)
@@ -71,10 +72,20 @@ def normalize_column(name: object) -> str:
     return "_".join(ascii_name.strip().lower().split())
 
 
-def parse_number(series: pd.Series) -> pd.Series:
-    """Converte textos como ``"R$ 1.234,56"`` ou ``"1234.56"`` em número (inválidos viram NaN)."""
+def uses_brazilian_numbers(series: pd.Series) -> bool:
+    """Diz se algum valor da coluna está no padrão brasileiro (``R$`` ou vírgula nos decimais)."""
+    return bool(series.astype("string").str.contains(r"R\$|,\d{1,2}\s*$", regex=True, na=False).any())
+
+
+def parse_number(series: pd.Series, *, dot_is_thousands: bool = False) -> pd.Series:
+    """Converte textos como ``"R$ 1.234,56"`` ou ``"1234.56"`` em número (inválidos viram NaN).
+
+    Com ``dot_is_thousands``, ``"1.500"`` é lido como 1500 (padrão brasileiro) e não como 1,5.
+    """
     text = series.astype("string").str.replace("R$", "", regex=False).str.strip()
     brazilian = text.str.contains(",", regex=False, na=False)
+    if dot_is_thousands:
+        brazilian |= text.str.fullmatch(r"-?\d{1,3}(\.\d{3})+", na=False)
     text = text.where(~brazilian, text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
     return pd.to_numeric(text, errors="coerce")
 
@@ -87,15 +98,17 @@ def parse_dates(series: pd.Series) -> pd.Series:
     """
     text = series.astype("string").str.strip()
     iso = pd.to_datetime(text, errors="coerce", format="ISO8601")
-    brazilian = pd.to_datetime(text, errors="coerce", format="%d/%m/%Y")
-    return iso.fillna(brazilian)
+    parsed = iso
+    for brazilian_format in ("%d/%m/%Y", "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+        parsed = parsed.fillna(pd.to_datetime(text, errors="coerce", format=brazilian_format))
+    return parsed
 
 
 def _read_file(path: Path) -> pd.DataFrame:
     try:
         if path.suffix.lower() == ".csv":
             # sep=None detecta automaticamente "," ou ";" (comum em exportações do Excel brasileiro).
-            frame = pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="utf-8-sig")
+            frame = _read_csv(path)
         else:
             frame = pd.read_excel(path, dtype=str)
     except Exception as error:  # qualquer falha de leitura vira uma mensagem amigável
@@ -107,8 +120,21 @@ def _read_file(path: Path) -> pd.DataFrame:
         raise DataError(f"{path.name}: colunas obrigatórias ausentes: {', '.join(missing)}")
 
     frame = frame[REQUIRED_COLUMNS].copy()
+    # O padrão numérico é decidido por arquivo: num CSV com "1.500,00", "2.500" é dois mil e quinhentos.
+    # No Excel não vale: a célula numérica 1,125 chega aqui como "1.125".
+    dot_is_thousands = path.suffix.lower() == ".csv" and uses_brazilian_numbers(frame["valor_unitario"])
+    for column in NUMBER_COLUMNS:
+        frame[column] = parse_number(frame[column], dot_is_thousands=dot_is_thousands)
     frame["arquivo_origem"] = path.name
     return frame
+
+
+def _read_csv(path: Path) -> pd.DataFrame:
+    try:
+        return pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        # "CSV (separado por vírgulas)" do Excel no Windows brasileiro sai em cp1252, não em UTF-8.
+        return pd.read_csv(path, sep=None, engine="python", dtype=str, encoding="cp1252")
 
 
 def _clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, int]:
@@ -117,8 +143,6 @@ def _clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, int]:
         frame[column] = frame[column].str.strip().replace("", pd.NA)
 
     frame["data"] = parse_dates(frame["data"])
-    frame["quantidade"] = parse_number(frame["quantidade"])
-    frame["valor_unitario"] = parse_number(frame["valor_unitario"])
 
     valid = (
         frame[REQUIRED_COLUMNS].notna().all(axis=1)
@@ -131,6 +155,8 @@ def _clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, int]:
         logger.warning("%s: %d linha(s) inválida(s) ignorada(s).", file_name, count)
 
     cleaned = frame[valid].reset_index(drop=True)
-    cleaned["quantidade"] = cleaned["quantidade"].astype(int)
+    # Só vira inteiro se não houver venda fracionada (2,5 kg): truncar mudaria o faturamento.
+    if (cleaned["quantidade"] % 1 == 0).all():
+        cleaned["quantidade"] = cleaned["quantidade"].astype(int)
     cleaned["valor_unitario"] = cleaned["valor_unitario"].astype(float)
     return cleaned, len(rejected)
